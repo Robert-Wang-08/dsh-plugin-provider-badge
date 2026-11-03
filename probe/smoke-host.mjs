@@ -31,7 +31,7 @@ const {
   kimiWindowsFromUsages, kimiWindowsFromCounts, kimiWindowsFromWeeklyUsage, kimiEntryFromPayload,
   OPENCODE_WINDOW_SECONDS, opencodeEntryFromPayload,
   createQuotaService, isLocalRequest,
-  CONFIG_PATH, CONFIG_VERSION, CONFIG_DEFAULTS, USAGE_HOST_ALLOWLIST,
+  CONFIG_PATH, CONFIG_VERSION, CONFIG_DEFAULTS, CONFIG_DEFAULT_QUICK_MODELS, QUICK_SLOT_COUNT, USAGE_HOST_ALLOWLIST,
   resolveConfig, effectiveSourcesOf, configViewOf,
   providersSectionOf, routeIdsFor, matchedRouteIds, sourceOfRoute,
 } = __test
@@ -958,6 +958,35 @@ check('H11 缺省配置 = 代码常量（未装 pack 时行为不变）', (() =>
     && resolved.cacheTtlMs === CONFIG_DEFAULTS.cacheTtlMs && resolved.timeoutMs === CONFIG_DEFAULTS.timeoutMs
     && resolved.warnings.length === 0 && Object.keys(resolved.sources).length === 0
     && Object.keys(resolved.ui.labels).length === 0
+})())
+
+check('H11 常用模型：缺省沿用 6 项出厂绑定', (() => {
+  const resolved = resolveConfig(undefined)
+  return Array.isArray(resolved.quickModels) && resolved.quickModels.length === QUICK_SLOT_COUNT
+    && resolved.quickModels[0].provider === 'ais-2dsglm' && resolved.quickModels[0].model === 'deepseek-flash'
+})())
+check('H11 常用模型：插件配置整表替换 + 非法项跳过 + 超长截断', (() => {
+  const replaced = resolveConfig({ quickModels: [
+    { provider: 'ais-2dsglm', model: 'deepseek-flash' },
+    { provider: 'codex-relay', model: 'gpt-6.1-sol' },
+  ] })
+  const ok = replaced.quickModels.length === 2 && replaced.quickModels[1].model === 'gpt-6.1-sol'
+  const bad = resolveConfig({ quickModels: [{ provider: 'p', model: '' }, { provider: 'q', model: 'm' }] })
+  const badOk = bad.quickModels.length === 1 && bad.quickModels[0].provider === 'q'
+    && bad.warnings.some((w) => w.path === 'quickModels')
+  const tooMany = resolveConfig({ quickModels: Array.from({ length: 9 }, (_, i) => ({ provider: 'p' + i, model: 'm' + i })) })
+  const capOk = tooMany.quickModels.length === QUICK_SLOT_COUNT
+    && tooMany.warnings.some((w) => w.path === 'quickModels')
+  const notArray = resolveConfig({ quickModels: 'nope' })
+  const notArrayOk = notArray.quickModels.length === QUICK_SLOT_COUNT
+    && notArray.warnings.some((w) => w.path === 'quickModels')
+  return ok && badOk && capOk && notArrayOk
+})())
+check('H11 常用模型：configView 回显 quickModels', (() => {
+  const resolved = resolveConfig({ quickModels: [{ provider: 'ais-2dsglm', model: 'glm-5.3-flash' }] })
+  const view = configViewOf(resolved, effectiveSourcesOf(resolved), null)
+  return Array.isArray(view.quickModels) && view.quickModels.length === 1
+    && view.quickModels[0].model === 'glm-5.3-flash'
 })())
 
 check('H11 数值项越界收敛、非数字忽略并记 warning', (() => {

@@ -249,11 +249,29 @@ function sourceOfRoute(route, providers, sources) {
 /** patch 结构版本：回显里带上，浏览器半可据此判断是否需要重取。 */
 const CONFIG_VERSION = 1
 
+/** 常用模型槽位数：固定 6。改这里要同步 client.js 的 QUICK_MAX_SLOTS。 */
+const QUICK_SLOT_COUNT = 6
+
+/**
+ * 常用模型按钮的出厂绑定（与 client.js 的 DEFAULT_QUICK_MODELS 保持一致）。
+ * 这是可在插件配置里覆盖的默认值：patch 里写 quickModels: [{provider, model}, ...]
+ * 即整表替换；不写则用本表。
+ */
+const CONFIG_DEFAULT_QUICK_MODELS = Object.freeze([
+  Object.freeze({ provider: 'ais-2dsglm', model: 'deepseek-flash' }),
+  Object.freeze({ provider: 'ais-2dsglm', model: 'glm-5.3-flash' }),
+  Object.freeze({ provider: 'codex-relay', model: 'gpt-6.1-sol' }),
+  Object.freeze({ provider: 'opencodego', model: 'deepseek-v4.1-flash' }),
+  Object.freeze({ provider: 'openai-codex', model: 'gpt-6.1-sol' }),
+  Object.freeze({ provider: 'kimi-coding', model: 'k3-256k' }),
+])
+
 /** 默认值（代码侧真相）。 */
 const CONFIG_DEFAULTS = Object.freeze({
   enabled: true,
   cacheTtlMs: 60000,
   timeoutMs: 8000,
+  quickModels: CONFIG_DEFAULT_QUICK_MODELS,
 })
 
 /** 数值项的合法区间：越界收敛，不报错。 */
@@ -304,6 +322,7 @@ function resolveConfig(rawConfig) {
     enabled: CONFIG_DEFAULTS.enabled,
     cacheTtlMs: CONFIG_DEFAULTS.cacheTtlMs,
     timeoutMs: CONFIG_DEFAULTS.timeoutMs,
+    quickModels: CONFIG_DEFAULTS.quickModels,
     sources: {},
     ui: { labels: {}, colors: {}, aliases: {} },
     warnings,
@@ -321,6 +340,30 @@ function resolveConfig(rawConfig) {
     }
     const range = CONFIG_LIMITS[key]
     resolved[key] = Math.min(range[1], Math.max(range[0], value))
+  }
+
+  // 常用模型槽位：整表替换（不是逐项合并），最多 QUICK_SLOT_COUNT 项。
+  if (raw.quickModels !== undefined) {
+    if (Array.isArray(raw.quickModels) !== true) {
+      warn('quickModels', '必须是 {provider, model} 数组，已忽略')
+    } else {
+      const list = []
+      for (const item of raw.quickModels) {
+        const provider = item !== null && typeof item === 'object' ? strOrNull(item.provider) : null
+        const model = item !== null && typeof item === 'object' ? strOrNull(item.model) : null
+        if (provider === null || model === null) {
+          warn('quickModels', '每一项都需要非空的 provider 与 model，已跳过该项')
+          continue
+        }
+        if (list.length >= QUICK_SLOT_COUNT) {
+          warn('quickModels', '超过 ' + QUICK_SLOT_COUNT + ' 项的部分已忽略')
+          break
+        }
+        list.push({ provider: provider, model: model })
+      }
+      if (list.length > 0) resolved.quickModels = list
+      else warn('quickModels', '没有有效项，沿用默认 ' + QUICK_SLOT_COUNT + ' 项')
+    }
   }
 
   const rawSources = raw.sources !== null && typeof raw.sources === 'object' && Array.isArray(raw.sources) !== true
@@ -480,6 +523,7 @@ function configViewOf(resolved, sources, providers) {
     cacheTtlMs: resolved.cacheTtlMs,
     timeoutMs: resolved.timeoutMs,
     warnings: resolved.warnings,
+    quickModels: resolved.quickModels,
     sources: view,
     ui: resolved.ui,
   }
@@ -1143,6 +1187,8 @@ export const __test = {
   CONFIG_PATH,
   CONFIG_VERSION,
   CONFIG_DEFAULTS,
+  CONFIG_DEFAULT_QUICK_MODELS,
+  QUICK_SLOT_COUNT,
   CONFIG_LIMITS,
   USAGE_HOST_ALLOWLIST,
   originOfUrl,

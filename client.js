@@ -209,9 +209,14 @@ window.__ModuleLoader__.load({
     /** localStorage 持久化键：常用模型绑定数组（JSON）。 */
     const QUICK_STORAGE_KEY = "dsh-plugin-provider-badge:quick-models";
 
-    /** 默认 6 个常用模型绑定（用户指定初始值）。 */
+    /**
+     * 默认 6 个常用模型绑定（用户指定初始值）。槽位数由 QUICK_MAX_SLOTS 固定。
+     * 2026-10-31：ais-2dsglm 侧主模型迁到 deepseek-flash（该路由不再声明
+     * deepseek-v4.1-flash，点了会 422 invalid_model_error）。
+     * 注意：本常量只在 localStorage / 插件配置都没有绑定时生效。
+     */
     const DEFAULT_QUICK_MODELS = [
-      { provider: "ais-2dsglm", model: "deepseek-v4.1-flash" },
+      { provider: "ais-2dsglm", model: "deepseek-flash" },
       { provider: "ais-2dsglm", model: "glm-5.3-flash" },
       { provider: "codex-relay", model: "gpt-6.1-sol" },
       { provider: "opencodego", model: "deepseek-v4.1-flash" },
@@ -245,7 +250,7 @@ window.__ModuleLoader__.load({
      * 代码里的 `ROUTE_LABELS` / `ROUTE_COLORS` / `ROUTE_ALIASES` 仍是默认值，
      * 这里只放 pack `config` 下发的覆盖项（谁也没下发就是空表）。
      */
-    const uiOverrides = { labels: {}, colors: {}, aliases: {} };
+    const uiOverrides = { labels: {}, colors: {}, aliases: {}, quickModels: [] };
 
     /** 颜色值合法性：配置里只接受 `#RRGGBB`。 */
     const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
@@ -272,6 +277,13 @@ window.__ModuleLoader__.load({
           uiOverrides[kind][routeId] = value;
           changed = true;
         }
+      }
+      // 常用模型槽位：插件配置（宿主）优先，整表替换。localStorage 只在宿主未配置时生效。
+      const hostQuick = normalizeQuickModels(ui.quickModels);
+      if (hostQuick !== null) {
+        const before = JSON.stringify(uiOverrides.quickModels);
+        uiOverrides.quickModels = hostQuick;
+        if (JSON.stringify(hostQuick) !== before) changed = true;
       }
       return changed;
     }
@@ -727,6 +739,9 @@ window.__ModuleLoader__.load({
      * @returns 绑定数组（至少 1 项）。
      */
     function loadQuickModels() {
+      // 1) 插件配置（宿主回显的 quickModels）为准；2) 其次 localStorage；3) 最后默认值。
+      const fromHost = normalizeQuickModels(uiOverrides.quickModels);
+      if (fromHost !== null) return fromHost;
       try {
         if (typeof localStorage === "undefined" || localStorage === null) return defaultQuickModels();
         const raw = localStorage.getItem(QUICK_STORAGE_KEY);
@@ -1311,6 +1326,7 @@ window.__ModuleLoader__.load({
       const [quickSlotIndex, setQuickSlotIndex] = useState(0);
       const keyBufferRef = useRef({ text: "", at: 0 });
       const badgeRef = useRef(null);
+
       // 配置覆盖版本号：取到配置且确实改动了覆盖表时 +1，触发一次重渲染。
       // 新增 hook 一律追加在末尾——probe 用调用序号播种，既有序号不得变化。
       const [, setUiConfigVersion] = useState(0);
@@ -1357,7 +1373,11 @@ window.__ModuleLoader__.load({
         let cancelled = false;
         const run = async () => {
           const changed = await fetchUiConfig();
-          if (!cancelled && changed) setUiConfigVersion((version) => version + 1);
+          if (!cancelled && changed) {
+            setUiConfigVersion((version) => version + 1);
+            // 插件配置可能刚带回 quickModels：同步槽位，让配置改动无需刷新即可生效。
+            if (normalizeQuickModels(uiOverrides.quickModels) !== null) setQuickModels(loadQuickModels());
+          }
         };
         run();
         return () => { cancelled = true; };

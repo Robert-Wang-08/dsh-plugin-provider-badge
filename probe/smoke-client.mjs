@@ -1119,7 +1119,7 @@ check('S10b 源码：额度不写 settings/不碰凭据（客户端半零凭据�
 check('S11 默认 6 个绑定且顺序与需求一致', QUICK_MAX_SLOTS === 6
   && DEFAULT_QUICK_MODELS.length === QUICK_MAX_SLOTS
   && JSON.stringify(DEFAULT_QUICK_MODELS.map((e) => e.provider + '/' + e.model)) === JSON.stringify([
-    'ais-2dsglm/deepseek-v4.1-flash',
+    'ais-2dsglm/deepseek-flash',
     'ais-2dsglm/glm-5.3-flash',
     'codex-relay/gpt-6.1-sol',
     'opencodego/deepseek-v4.1-flash',
@@ -1201,20 +1201,20 @@ check('S11 saveQuickModels 写回可读 / 全非法时删键', (() => {
 
 const quickState = {
   status: 'ready',
-  current: { provider: 'ais-2dsglm', model: 'deepseek-v4.1-flash' },
+  current: { provider: 'ais-2dsglm', model: 'deepseek-flash' },
   groups: [
-    { id: 'ais-2dsglm', name: 'AIS 2DSGLM', models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }, { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash' }] },
+    { id: 'ais-2dsglm', name: 'AIS 2DSGLM', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }, { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }, { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash' }] },
     { id: 'codex-relay', name: 'Codex (relay)', models: [{ id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' }] },
     { id: 'opencodego', name: 'OpenCode Go', models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }] },
     { id: 'kimi-coding', name: 'Kimi For Coding', models: [{ id: 'k3-256k', name: 'K3 256K' }] },
   ],
 }
 check('S11 quickStatusOf 命中 provider+model → 可点且当前项高亮', (() => {
-  const info = quickStatusOf({ provider: 'ais-2dsglm', model: 'deepseek-v4.1-flash' }, quickState)
+  const info = quickStatusOf({ provider: 'ais-2dsglm', model: 'deepseek-flash' }, quickState)
   return info.disabled === false && info.active === true && info.modelFound === true
     && info.providerId === 'ais-2dsglm'
-    && info.title.includes('AIS 2DSGLM') && info.title.includes('DeepSeek V4.1 Flash')
-    && info.label === 'v4.1-flash'
+    && info.title.includes('AIS 2DSGLM') && info.title.includes('DeepSeek Flash')
+    && info.label === 'flash'
 })())
 check('S11 quickStatusOf provider 缺失 → disabled 且 title 说明', (() => {
   const info = quickStatusOf({ provider: 'openai-codex', model: 'gpt-6.1-sol' }, quickState)
@@ -1245,7 +1245,7 @@ check('S11 quickStatusOf 反向别名：配置 opencodego → 目录 opencode-go
 const quickSelectCalls = []
 const quickRenderState = {
   status: 'ready',
-  current: { provider: 'ais-2dsglm', model: 'deepseek-v4.1-flash' },
+  current: { provider: 'ais-2dsglm', model: 'deepseek-flash' },
   groups: quickState.groups,
 }
 const quickRenderStore = { subscribe: () => () => {}, getSnapshot: () => quickRenderState }
@@ -1259,7 +1259,7 @@ check('S11 渲染：徽标左侧渲染 6 个常用模型按钮且顺序与默认
   quickRendered !== null && quickRendered.props['data-provider-badge-group'] === true
   && quickNodes.length === 6
   && quickNodes.map((n) => n.props['data-provider-badge-quick']).join(',') ===
-    'ais-2dsglm/deepseek-v4.1-flash,ais-2dsglm/glm-5.3-flash,codex-relay/gpt-6.1-sol,opencodego/deepseek-v4.1-flash,openai-codex/gpt-6.1-sol,kimi-coding/k3-256k')
+    'ais-2dsglm/deepseek-flash,ais-2dsglm/glm-5.3-flash,codex-relay/gpt-6.1-sol,opencodego/deepseek-v4.1-flash,openai-codex/gpt-6.1-sol,kimi-coding/k3-256k')
 check('S11 渲染：按钮组位于徽标之前（同一分组容器内）', (() => {
   const kids = quickRendered.props.children
   if (!Array.isArray(kids)) return false
@@ -1269,10 +1269,20 @@ check('S11 渲染：按钮组位于徽标之前（同一分组容器内）', (()
 })())
 check('S11 渲染：当前会话模型对应按钮标记为 active', (() => {
   const actives = quickNodes.filter((n) => n.props['data-provider-badge-quick-active'] === true)
-  return actives.length === 1 && actives[0].props['data-provider-badge-quick'] === 'ais-2dsglm/deepseek-v4.1-flash'
+  return actives.length === 1 && actives[0].props['data-provider-badge-quick'] === 'ais-2dsglm/deepseek-flash'
 })())
 check('S11 渲染：provider 不在目录的按钮 disabled', (() => {
-  const node = quickNodes.find((n) => n.props['data-provider-badge-quick'] === 'openai-codex/gpt-6.1-sol')
+  const slim = {
+    status: 'ready',
+    current: quickRenderState.current,
+    groups: quickState.groups.filter((g) => g.id !== 'kimi-coding'),
+  }
+  const rendered = renderComponent({
+    store: { subscribe: () => () => {}, getSnapshot: () => slim },
+    load: () => {},
+    select: () => Promise.resolve({ ok: true }),
+  })
+  const node = quickNodesOf(rendered).find((n) => n.props['data-provider-badge-quick'] === 'kimi-coding/k3-256k')
   return node !== undefined && node.props.disabled === true && node.props.title.includes('不在当前目录')
 })())
 check('S11 渲染：目录缺该模型但 provider 在 → 可点（乐观）', (() => {
@@ -1296,10 +1306,21 @@ await (async () => {
 })()
 await (async () => {
   const before = quickSelectCalls.length
-  const node = quickNodes.find((n) => n.props['data-provider-badge-quick'] === 'openai-codex/gpt-6.1-sol')
-  node.props.onClick({ stopPropagation() {} })
+  // 目录里去掉 kimi-coding：该槽位 provider 缺失 → disabled，点击不得发起切换。
+  const slim = {
+    status: 'ready',
+    current: quickRenderState.current,
+    groups: quickState.groups.filter((g) => g.id !== 'kimi-coding'),
+  }
+  const rendered = renderComponent({
+    store: { subscribe: () => () => {}, getSnapshot: () => slim },
+    load: () => {},
+    select: (selection) => { quickSelectCalls.push(selection); return Promise.resolve({ ok: true }) },
+  })
+  const node = quickNodesOf(rendered).find((n) => n.props['data-provider-badge-quick'] === 'kimi-coding/k3-256k')
+  if (node !== undefined) node.props.onClick({ stopPropagation() {} })
   await Promise.resolve()
-  check('S11 点击 disabled 按钮 → 不发起切换', quickSelectCalls.length === before)
+  check('S11 点击 disabled 按钮 → 不发起切换', node !== undefined && quickSelectCalls.length === before)
 })()
 /* 配置视图的渲染形状（播种 quickConfigMode / assignSlot 两个 hook） */
 const QUICK_CONFIG_HOOK_INDEX = 11
@@ -1317,7 +1338,7 @@ check('S11 配置视图：槽位列表 6 行 + 返回/恢复默认，且不显�
   const view = renderQuickConfig()
   const flat = view.panels.length > 0 && Array.isArray(view.panels[0].props.children) ? view.panels[0].props.children : []
   const slots = flat.filter((r) => r !== null && r !== undefined && r.props !== undefined && r.props['data-provider-badge-quick-slot'] !== undefined)
-  return view.panels.length === 1 && slots.length === 6
+  return view.panels.length === 1 && slots.length === QUICK_MAX_SLOTS && QUICK_MAX_SLOTS === 6
     && actionOf(flat, 'data-provider-badge-quick-back') !== undefined
     && actionOf(flat, 'data-provider-badge-quick-reset') !== undefined
 })())
@@ -1329,7 +1350,7 @@ check('S11 配置视图：槽位行显示序号+文案+provider', (() => {
   const kids = Array.isArray(slot.props.children) ? slot.props.children : []
   const label = kids.find((c) => c !== null && c !== undefined && c.props !== undefined && c.props.key === 'label')
   const provider = kids.find((c) => c !== null && c !== undefined && c.props !== undefined && c.props.key === 'provider')
-  return label !== undefined && textOfNode(label) === '1. v4.1-flash'
+  return label !== undefined && textOfNode(label) === '1. flash'
     && provider !== undefined && textOfNode(provider) === 'ais-2dsglm'
 })())
 check('S11 指派模式：provider 列 + 指派提示行 + 模型列就位', (() => {
@@ -1348,6 +1369,21 @@ check('S11 源码：默认绑定集中声明（唯一改默认值入口）且存
   /const DEFAULT_QUICK_MODELS = \[/.test(source)
   && /const QUICK_MAX_SLOTS = 6;/.test(source)
   && source.includes('"dsh-plugin-provider-badge:quick-models"'))
+check('S11 常用模型：插件配置（宿主）优先于 localStorage', (() => {
+  const savedHost = uiOverrides.quickModels
+  try {
+    saveQuickModels([{ provider: 'kimi-coding', model: 'k3-256k' }])
+    const fromStorage = loadQuickModels()
+    uiOverrides.quickModels = [{ provider: 'ais-2dsglm', model: 'deepseek-flash' }]
+    const fromHost = loadQuickModels()
+    return fromStorage.length === 1 && fromStorage[0].provider === 'kimi-coding'
+      && fromHost.length === 1 && fromHost[0].provider === 'ais-2dsglm'
+      && fromHost[0].model === 'deepseek-flash'
+  } finally {
+    uiOverrides.quickModels = savedHost
+    saveQuickModels([])
+  }
+})())
 check('S11 源码：快捷按钮不写 settings、不碰凭据', !/credentials/.test(source)
   && !/settings\.(set|write)/.test(source))
 

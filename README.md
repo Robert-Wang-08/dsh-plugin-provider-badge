@@ -1,6 +1,6 @@
 # dsh-plugin-provider-badge 说明
 
-DSH Web GUI（`dsh web`，默认 `http://127.0.0.1:3080`）增强插件：在会话输入区的「模型及推理等级」选择器正前方渲染一个 **provider 徽标**，并在徽标左侧渲染 **6 个可配置的常用模型一键切换按钮**，并在点开的 provider 级联菜单里为支持的路由显示 **可用额度**（当前为 OpenAI Codex、Kimi、OpenCode Go 三家的窗口用量）。本轮实现与探针基于宿主 `0.2.0-rc.2`。
+DSH Web GUI（`dsh web`，默认 `http://127.0.0.1:3080`）增强插件：在会话输入区的「模型及推理等级」选择器正前方渲染一个 **provider 徽标**，并在徽标左侧渲染 **6 个可配置的常用模型一键切换按钮**（绑定表由插件配置 `quickModels` 决定，见下），并在点开的 provider 级联菜单里为支持的路由显示 **可用额度**（当前为 OpenAI Codex、Kimi、OpenCode Go 三家的窗口用量）。本轮实现与探针基于宿主 `0.2.0-rc.2`。
 
 实际渲染（composer 右下角，绿色 `opengo` 徽标 + 模型选择器）：
 
@@ -34,8 +34,29 @@ DSH Web GUI（`dsh web`，默认 `http://127.0.0.1:3080`）增强插件：在会
 | 跟随 | 数据来自官方共享目录 store（`ctx.modelDirectories`，与模型席位/`/model` 弹层同源），会话内切换模型/路由即时跟随 |
 | 额度 | 宿主半的 `GET /provider-badge/quota` 报告可用额度时，在该 provider 行右侧渲染 `5h 4% · 7d 35% · 重置 3h29m`（**已用**百分比 + 最紧窗口剩余重置时间，10px、tabular-nums、不收缩），悬停显示每个窗口的完整倒计时：`5h 已用 4%，3h29m后重置 · 7d 已用 35%，5d6h后重置 · 套餐 plus`（有额外余额时追加余额）。窗口标签按窗口**时长**判定（18000→`5h`、604800→`7d`、2592000→`30d`），不按上游 primary/secondary 角色，也**不限窗口个数**；数值 ≥70% 转琥珀、≥90% 或已达上限转红（按最紧的窗口定级）。取数在**打开级联时**触发（客户端缓存 25s、宿主上游缓存 60s）；认证失效显示 `额度需登录`，未配置显示 `额度未配置`，其它上游失败显示 `额度不可用`，均不影响模型选择。已接入数据源：`openai-codex`（5h/7d，含套餐名）、`kimi-coding`（5h/7d + 账单段）、`opencode-go`（5h/7d/30d 三窗口）；浏览器半按行 id 命中整表条目 |
 | 账单段 | 条目带 `extraUsage`（当前只有 Kimi）时，悬停说明**末尾**追加 `本月已用 ¥0.00 · 月度上限 Unlimited · 加购余额 ¥32.77`；钱包状态非 `STATUS_ACTIVE` 时余额后标注（如 `（钱包已停用 STATUS_DISABLED）`）。**只进悬停说明**，行内文本与列宽零影响；`extraUsage` 缺失或字段不全时该段整体不出现 |
-| 常用模型按钮 | 徽标**左侧**渲染最多 6 个一键切换胶囊（同一 `conversation.input.right` 席位，与徽标同处一个 inline-flex 分组），默认 6 项：`ais-2dsglm/deepseek-v4.1-flash`、`ais-2dsglm/glm-5.3-flash`、`codex-relay/gpt-6.1-sol`、`opencodego/deepseek-v4.1-flash`、`openai-codex/gpt-6.1-sol`、`kimi-coding/k3-256k`。底色走 provider 色表（含 `opencodego`/`opencode-go` 别名归一，字色 `inkFor`），当前会话选择项加描边；**单击即切换**，与级联/官方模型席位走同一条 `ModelDirectory.select`（不新增请求、不写 settings）。判定：provider 不在目录或目录未就绪 → `disabled` 并把原因写进 title；provider 在但模型不在目录 → **仍可点**（乐观切换，失败原因回报在按钮行尾的 `!` 与 title）。上限与默认值集中在 `client.js` 的 `QUICK_MAX_SLOTS` / `DEFAULT_QUICK_MODELS` |
-| 常用模型配置 | 级联一级底部「常用模型…」进入槽位列表（6 行，显示序号 + 模型文案 + provider），点槽位即进入**指派模式**（复用同一套 provider/model 两级列，`Esc` 取消），选中模型只写槽位、不切换会话；「恢复默认 6 项」一键回到默认绑定。配置写入 `localStorage` 键 `dsh-plugin-provider-badge:quick-models`（JSON 数组），损坏/缺失自动回退默认；槽位列表内 `ArrowUp`/`ArrowDown` 移光标、`Enter` 进入指派 |
+| 常用模型按钮 | 徽标**左侧**渲染最多 6 个一键切换胶囊（同一 `conversation.input.right` 席位，与徽标同处一个 inline-flex 分组），默认 6 项：`ais-2dsglm/deepseek-flash`、`ais-2dsglm/glm-5.3-flash`、`codex-relay/gpt-6.1-sol`、`opencodego/deepseek-v4.1-flash`、`openai-codex/gpt-6.1-sol`、`kimi-coding/k3-256k`（槽位数固定 6）。绑定表可在**插件配置**里整表覆盖：`config.quickModels`，见下表；未配置时用代码默认值。底色走 provider 色表（含 `opencodego`/`opencode-go` 别名归一，字色 `inkFor`），当前会话选择项加描边；**单击即切换**，与级联/官方模型席位走同一条 `ModelDirectory.select`（不新增请求、不写 settings）。判定：provider 不在目录或目录未就绪 → `disabled` 并把原因写进 title；provider 在但模型不在目录 → **仍可点**（乐观切换，失败原因回报在按钮行尾的 `!` 与 title）。上限与默认值集中在 `client.js` 的 `QUICK_MAX_SLOTS` / `DEFAULT_QUICK_MODELS` |
+| 常用模型配置 | 级联一级底部「常用模型…」进入槽位列表（6 行，显示序号 + 模型文案 + provider），点槽位即进入**指派模式**（复用同一套 provider/model 两级列，`Esc` 取消），选中模型只写槽位、不切换会话；「恢复默认 6 项」一键回到默认绑定（仅在插件配置未提供 `quickModels` 时生效）。临时改写写入 `localStorage` 键 `dsh-plugin-provider-badge:quick-models`（JSON 数组），损坏/缺失自动回退默认；槽位列表内 `ArrowUp`/`ArrowDown` 移光标、`Enter` 进入指派 |
+| 常用模型（插件配置） | 6 个槽位的绑定表属于**插件配置**，不是展示区交互：在插件配置里写 `config.quickModels`（`{provider, model}` 数组，最多 6 项，**整表替换**）即固定下来，对所有会话生效。优先级 **插件配置 > localStorage > 代码默认**。写错项（缺 provider/model、超 6 项、非数组）只告警并跳过，不会让徽标消失 |
+
+### 配置常用模型槽位
+
+方式固定为 **YAML 配置**：在 profile 的补丁层（`~/.dsh/profiles/<profile>/cordis.patch.yml`）给该插件行加 `config.quickModels`，保存后重启 DSH、刷新页面生效：
+
+```yaml
+- id: provider-badge
+  name: dsh-plugin-provider-badge
+  config:
+    quickModels:
+      - { provider: ais-2dsglm,   model: deepseek-flash }
+      - { provider: ais-2dsglm,   model: glm-5.3-flash }
+      - { provider: codex-relay,  model: gpt-6.1-sol }
+      - { provider: opencodego,   model: deepseek-v4.1-flash }
+      - { provider: openai-codex, model: gpt-6.1-sol }
+      - { provider: kimi-coding,  model: k3-256k }
+```
+
+宿主通过 `GET /provider-badge/config` 把生效的 `quickModels` 回显给浏览器半；改完重启 DSH、刷新页面即生效，无需清 localStorage。
+
 | 降级 | subagent 转址会话、`modelDirectories` 未装载、目录解析抛错、无当前选择 → 渲染为空，不报错不占位；额度端点不可达时不渲染，端点返回路由级 `ok:false` 时显示脱敏短状态（需登录 / 未配置 / 不可用），其余行为零变化 |
 
 ## 跨插件只读桥（侧栏运行行取模型配色）
@@ -170,7 +191,7 @@ node --check client.js; node --check index.js
 11. **额度（Kimi）**：`kimi-coding` 行右侧出现 `5h x% · 7d y%`（**不会**有三个窗口），悬停 title 除窗口外还有账单段 `本月已用 ¥0.00 · 月度上限 Unlimited · 加购余额 ¥32.77（钱包已停用 STATUS_DISABLED）`（数值随账号变化；`月度上限` 在未启用时是 `Unlimited`）；把该路由的 `apiKeyEnv` 临时指向一个不存在的引用后重开菜单，额度消失且无任何错误提示；
 12. **额度（OpenCode Go）**：**本机该行 id 是 `opencodego`**（另一台设备是 `opencode-go`），右侧同样出现 `5h x% · 7d y% · 30d z%` 三个窗口（比另两行宽），且 provider 列宽已放到 260px、显示名没被挤没；悬停 title 三个窗口各自带倒计时、无「套餐」段；数值与 [console](https://opencode.ai/console) 的用量一致（凭据取自该路由自己配置的 `OPENCODEGO_API_KEY`，不是回退名）；徽标本身也命中草绿 `#7CB342` 与 `opengo` 缩写；
 13. **额度降级**：未配置凭据（或令牌已过期）时不显示额度且**不出现任何错误提示**；打开一次浏览器 DevTools Network 面板，确认 `GET /provider-badge/quota` 在 25s 内重复开菜单时不再发第二次请求，且响应体里搜不到任何令牌片段。
-14. **常用模型按钮**：徽标**左侧**出现 6 个窄胶囊（默认依次为 `v4.1-flash` / `5.3-flash` / `6.1-sol` / `v4.1-flash` / `6.1-sol` / `k3-256k`），颜色与对应 provider 徽标同源，当前会话选择那颗带描边；鼠标悬停显示 `常用模型：<provider 名> / <模型名>`；点击立刻切换（不弹菜单、不改徽标以外的任何 UI）；切到 `openai-codex/gpt-6.1-sol` 或 `kimi-coding/k3-256k` 时若本机目录没有该 provider，该按钮为半透明不可点，title 追加 `（该 provider 不在当前目录）`；**目录里缺某个模型但 provider 在**时按钮仍可点（乐观切换），失败只在行尾出现红色 `!` 且悬停给出原因。
+14. **常用模型按钮**：徽标**左侧**出现 6 个窄胶囊（默认依次为 `flash` / `5.3-flash` / `6.1-sol` / `v4.1-flash` / `6.1-sol` / `k3-256k`）；改成你自己的组合：在插件配置里写 `quickModels`（见上表），保存后刷新即生效，颜色与对应 provider 徽标同源，当前会话选择那颗带描边；鼠标悬停显示 `常用模型：<provider 名> / <模型名>`；点击立刻切换（不弹菜单、不改徽标以外的任何 UI）；切到 `openai-codex/gpt-6.1-sol` 或 `kimi-coding/k3-256k` 时若本机目录没有该 provider，该按钮为半透明不可点，title 追加 `（该 provider 不在当前目录）`；**目录里缺某个模型但 provider 在**时按钮仍可点（乐观切换），失败只在行尾出现红色 `!` 且悬停给出原因。
 15. **常用模型配置**：点徽标 → 一级底部「常用模型…」→ 槽位列表（6 行，序号 + 模型文案 + provider）；点第 3 槽 → 进入 provider 列表并在顶部显示 `为按钮 3 选择模型 · Esc 取消`，选 provider → 模型即完成指派（**不会**切换当前会话模型）；`Esc` 逐级退出（指派 → 槽位列表 → 级联）；「恢复默认 6 项」回到出厂绑定；刷新页面后自定义绑定仍在（`localStorage` 键 `dsh-plugin-provider-badge:quick-models`），手动把该键改成 `{broken` 后刷新，按钮回退默认 6 项且不报错。
 
 
