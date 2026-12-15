@@ -1,0 +1,13 @@
+{
+  "name": "provider-quota",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "只读拉取 OpenCode Go / GPT Codex / Kimi 额度，并把快照写入本机 SQLite。",
+  "bin": {
+    "provider-quota": "./src/cli.js"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  }
+}

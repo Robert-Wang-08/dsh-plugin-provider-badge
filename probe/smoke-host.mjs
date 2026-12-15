@@ -18,6 +18,8 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+process.env.PROVIDER_QUOTA_HISTORY = '0'
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const mod = await import(new URL('../index.js', import.meta.url))
 const {

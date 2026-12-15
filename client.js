@@ -1345,16 +1345,28 @@ window.__ModuleLoader__.load({
         let cancelled = false;
         const run = async () => {
           try {
-            const response = await fetch(QUOTA_ENDPOINT, {
-              headers: { accept: "application/json" },
-              signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-                ? AbortSignal.timeout(15000)
-                : undefined,
-            });
+            const headers = { accept: "application/json" };
+            const signalOf = () => (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+              ? AbortSignal.timeout(15000)
+              : undefined);
+            const routesOf = (data) => (data !== null && typeof data === "object"
+              && data.routes !== null && typeof data.routes === "object" ? data.routes : null);
+            try {
+              const latestResponse = await fetch(QUOTA_ENDPOINT + "?view=latest", { headers, signal: signalOf() });
+              if (latestResponse !== null && latestResponse !== undefined && latestResponse.ok === true) {
+                const latest = await latestResponse.json();
+                const latestRoutes = routesOf(latest);
+                if (!cancelled && latest !== null && typeof latest.updatedAt === "number" && latestRoutes !== null) {
+                  quotaCache.routes = latestRoutes;
+                  setQuotaRoutes(latestRoutes);
+                }
+              }
+            } catch (_) { /* 没有历史记录时继续向上游刷新 */ }
+            if (cancelled) return;
+            const response = await fetch(QUOTA_ENDPOINT + "?refresh=1", { headers, signal: signalOf() });
             if (response === null || response === undefined || response.ok !== true) return;
             const data = await response.json();
-            const routes = data !== null && typeof data === "object"
-              && data.routes !== null && typeof data.routes === "object" ? data.routes : null;
+            const routes = routesOf(data);
             if (cancelled) return;
             quotaCache.at = Date.now();
             quotaCache.routes = routes;
