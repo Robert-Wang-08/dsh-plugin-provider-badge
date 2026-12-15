@@ -104,6 +104,50 @@ function refValue(raw) {
   return null
 }
 
+/** Codex CLI 的 ChatGPT 登录目录。`codex-auth` 把 CODEX_HOME 指到这里。 */
+export function codexAuthHome() {
+  const override = process.env.CODEX_AUTH_HOME
+  if (typeof override === 'string' && override.length > 0) return override
+  return path.join(process.env.USERPROFILE || homedir(), '.codex-auth')
+}
+
+function jwtExpiryMs(token) {
+  const parts = String(token).split('.')
+  if (parts.length < 2) return null
+  try {
+    const padded = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'))
+    const exp = payload.exp
+    if (typeof exp !== 'number' || Number.isFinite(exp) !== true) return null
+    return exp > 1e12 ? exp : exp * 1000
+  } catch (error) {
+    return null
+  }
+}
+
+/**
+ * 只读 `%USERPROFILE%\.codex-auth\auth.json` 的 ChatGPT 登录状态。
+ * 只取出 access token、account id 和过期时间，不返回 refresh token。
+ */
+export function readCodexAuthRecord() {
+  let parsed
+  try {
+    parsed = JSON.parse(readText(path.join(codexAuthHome(), 'auth.json')))
+  } catch (error) {
+    return undefined
+  }
+  if (parsed === null || typeof parsed !== 'object' || parsed.auth_mode !== 'chatgpt') return undefined
+  const tokens = parsed.tokens
+  if (tokens === null || typeof tokens !== 'object') return undefined
+  const access = typeof tokens.access_token === 'string' ? tokens.access_token : ''
+  const accountId = typeof tokens.account_id === 'string' ? tokens.account_id : ''
+  if (access.length === 0 || accountId.length === 0) return undefined
+  const payload = { access, accountId }
+  const expires = jwtExpiryMs(access)
+  if (expires !== null) payload.expires = expires
+  return { kind: 'grant', payload }
+}
+
 function loadCredentialsDocument() {
   const file = path.join(dshHome(), '.credentials.yaml')
   const text = readText(file)
@@ -179,6 +223,7 @@ export function createFileCredentials() {
       return undefined
     },
     async readRecord(key) {
+      if (key === 'codex-auth') return readCodexAuthRecord()
       const records = document.records
       if (records === null || typeof records !== 'object') return undefined
       const record = records[key]

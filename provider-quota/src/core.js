@@ -21,7 +21,7 @@ const PI_AI_NAMESPACE = 'llm-pi-ai'
 const QUOTA_SOURCES = Object.freeze({
   'openai-codex': Object.freeze({
     routeMatch: Object.freeze({ baseHosts: Object.freeze([]), aliases: Object.freeze(['openai-codex']) }),
-    auth: Object.freeze({ kind: 'grant', recordKey: 'llm-pi-ai/openai-codex' }),
+    auth: Object.freeze({ kind: 'grant', recordKey: 'codex-auth' }),
     url: 'https://chatgpt.com/backend-api/wham/usage',
     headers: (auth) => ({
       'chatgpt-account-id': auth.accountId,

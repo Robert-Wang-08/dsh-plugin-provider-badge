@@ -11,9 +11,9 @@
  *  - `openai-codex`：`https://chatgpt.com/backend-api/wham/usage`。它与 Codex
  *    CLI 的 `account/rateLimits/read` 同源；同一 token 打
  *    `/backend-api/codex/usage` 实测回 403（HTML 错误页），`/wham/usage` 回
- *    200 JSON。凭据取自宿主凭据服务里 **`llm-pi-ai` 拥有的记录**
- *    `llm-pi-ai/openai-codex`（kind=grant，
- *    payload={type:'oauth',access,refresh,expires,accountId}）。
+ *    200 JSON。凭据只读 `%USERPROFILE%\.codex-auth\auth.json` 的 ChatGPT
+ *    登录状态（`codex-auth`，access token 与 account id）。不读 pi-ai 记录，
+ *    不写回，不刷新令牌。
  *  - `kimi-coding`：`https://api.kimi.com/coding/v1/usages`。凭据取自该路由
  *    在 settings(`llm-pi-ai`) 里**当前生效的 `apiKeyEnv` 引用**（实测 DSH 的
  *    `LLMKEY_KIMI` 即可回 200），回退到 `KIMI_API_KEY`。
@@ -29,9 +29,8 @@
  *    属于「实测存在但未公开」，故同样纳入静默降级。
  *
  * 对凭据一律**只读**：不刷新、不写回、不落盘、不写日志。令牌过期时直接放弃
- * 本次查询并回 `token-expired` / `not-configured`，把刷新留给 pi-ai 与 Kimi
- * CLI——两处并发刷新会互相把对方的 refresh token 作废（凭据服务的
- * modifyRecord 就是为此串行化）。
+ * 本次查询并回 `token-expired` / `not-configured`。Codex 的登录刷新由
+ * `codex-auth` 完成；Kimi 与 OpenCode 的密钥仍来自 DSH 凭据引用。
  *
  * 安全边界：
  *  - 端点只应答本机回环请求，任何响应都不包含令牌、邮箱、账号 id。
@@ -80,6 +79,7 @@ import {
   EXPIRY_SKEW_MS,
 } from './provider-quota/src/core.js'
 import { insertSnapshot, readFreshSnapshot, readLatestSnapshot } from './provider-quota/src/store.js'
+import { readCodexAuthRecord } from './provider-quota/src/credentials.js'
 
 export const name = 'provider-badge'
 
@@ -372,6 +372,24 @@ function sendJson(res, status, payload) {
   res.end(body)
 }
 
+/**
+ * Codex 固定读 `.codex-auth\auth.json`。Kimi / OpenCode 仍走宿主凭据引用。
+ * 宿主没有凭据服务时，Codex 仍可读文件。
+ */
+function credentialsForQuota(host) {
+  return {
+    resolve(ref) {
+      if (host === null || host === undefined || typeof host.resolve !== 'function') return undefined
+      return host.resolve(ref)
+    },
+    async readRecord(key) {
+      if (key === 'codex-auth') return readCodexAuthRecord()
+      if (host === null || host === undefined || typeof host.readRecord !== 'function') return undefined
+      return host.readRecord(key)
+    },
+  }
+}
+
 /** 只应答本机回环：额度端点不对外网暴露。 */
 function isLocalRequest(req) {
   const socket = req !== null && req !== undefined ? req.socket : undefined
@@ -384,7 +402,7 @@ export function apply(ctx, rawConfig) {
   const resolved = resolveConfig(rawConfig)
   const sources = effectiveSourcesOf(resolved)
   const service = createQuotaService({
-    credentialsOf: () => ctx.get('credentials'),
+    credentialsOf: () => credentialsForQuota(ctx.get('credentials')),
     settingsOf: () => ctx.get('settings'),
     sources,
     cacheTtlMs: resolved.cacheTtlMs,
@@ -394,8 +412,8 @@ export function apply(ctx, rawConfig) {
     ctx.logger?.warn?.('[dsh-plugin-provider-badge] config ' + warning.path + ': ' + warning.message)
   }
 
-  // 凭据被 pi-ai 刷新/替换后立刻丢弃缓存：否则过期判断会拿旧令牌继续算 60s。
-  // 引用型数据源（apiKeyEnv）没有记录级事件，改动在缓存窗口内自然过期。
+  // Codex 不走这条事件：它每次取数重读 `.codex-auth\auth.json`。
+  // 其余 grant 记录被替换后立刻丢弃缓存。引用型数据源在缓存窗口内自然过期。
   if (typeof ctx.on === 'function') {
     ctx.on('credentials/record-updated', (key) => {
       for (const [route, source] of Object.entries(sources)) {

@@ -15,6 +15,8 @@
  *
  * 用法：node probe/smoke-host.mjs   （期望输出 ALL PASSED）
  */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -58,8 +60,8 @@ check('H1 数据源表恰为 codex / kimi / opencode-go 三条', (() => {
   const ids = Object.keys(QUOTA_SOURCES).sort()
   return ids.length === 3 && ids[0] === 'kimi-coding' && ids[1] === 'openai-codex' && ids[2] === 'opencode-go'
 })())
-check('H1 codex 数据源记录地址为拥有者 scope 形状', QUOTA_SOURCES['openai-codex'].auth.kind === 'grant'
-  && QUOTA_SOURCES['openai-codex'].auth.recordKey === 'llm-pi-ai/openai-codex')
+check('H1 codex 数据源记录地址为 codex-auth', QUOTA_SOURCES['openai-codex'].auth.kind === 'grant'
+  && QUOTA_SOURCES['openai-codex'].auth.recordKey === 'codex-auth')
 check('H1 codex 上游走 wham/usage（codex/usage 实测 403）', QUOTA_SOURCES['openai-codex'].url === 'https://chatgpt.com/backend-api/wham/usage')
 check('H1 kimi 数据源走 apiKeyEnv 引用并回退 KIMI_API_KEY', QUOTA_SOURCES['kimi-coding'].auth.kind === 'ref'
   && QUOTA_SOURCES['kimi-coding'].auth.fallbackRefs.join(',') === 'KIMI_API_KEY')
@@ -328,7 +330,7 @@ await (async () => {
   const creds = makeCredentials(grantRecord())
   const service = createQuotaService({ credentialsOf: () => creds.service, fetchImpl: stub })
   await service.readOne('openai-codex')
-  check('H4 只走 readRecord，从不写凭据', creds.calls.read.length === 1 && creds.calls.read[0] === 'llm-pi-ai/openai-codex' && creds.calls.modify === 0)
+  check('H4 只走 readRecord，从不写凭据', creds.calls.read.length === 1 && creds.calls.read[0] === 'codex-auth' && creds.calls.modify === 0)
 })()
 
 await (async () => {
@@ -461,7 +463,15 @@ function mountPlugin(credentials, settings, rawConfig) {
   return { registered, events }
 }
 const previousFetch = globalThis.fetch
+const previousAuthHome = process.env.CODEX_AUTH_HOME
+let authDir
 try {
+  authDir = mkdtempSync(path.join(tmpdir(), 'codex-auth-smoke-'))
+  process.env.CODEX_AUTH_HOME = authDir
+  writeFileSync(path.join(authDir, 'auth.json'), JSON.stringify({
+    auth_mode: 'chatgpt',
+    tokens: { access_token: 'tok-secret-value', account_id: 'acct-1' },
+  }))
   // 按 URL 分派：Codex 走 wham/usage、Kimi 走 /coding/v1/usages、Go 走 /zen/go/v1/usage。
   globalThis.fetch = async (url) => {
     const target = String(url)
@@ -507,6 +517,9 @@ try {
   check('H7 无 socket 信息按本机处理（不 fail-open 到外网响应）', noSocket.status === 200)
 } finally {
   globalThis.fetch = previousFetch
+  if (previousAuthHome === undefined) delete process.env.CODEX_AUTH_HOME
+  else process.env.CODEX_AUTH_HOME = previousAuthHome
+  if (authDir !== undefined) rmSync(authDir, { recursive: true, force: true })
 }
 
 check('H7 isLocalRequest 判定', isLocalRequest({ socket: { remoteAddress: '::1' } }) === true
@@ -1058,7 +1071,7 @@ check('H11 回显只带引用名，不含任何凭据值', (() => {
   const text = JSON.stringify(view)
   return view.ok === true && view.sources['opencode-go'].refNames.join(',') === 'OPENCODEGO_API_KEY,OPENCODE_API_KEY'
     && view.sources['opencode-go'].routeIds.join(',') === 'opencode-go,opencodego'
-    && view.sources['openai-codex'].refNames.join(',') === 'llm-pi-ai/openai-codex'
+    && view.sources['openai-codex'].refNames.join(',') === 'codex-auth'
     && !text.includes('sk-') && !text.includes(OPENCODE_KEY) && view.ui !== undefined
 })())
 

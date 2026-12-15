@@ -111,7 +111,7 @@ DSH Web GUI（`dsh web`，默认 `http://127.0.0.1:3080`）增强插件：在会
 
 | 路由 | 上游 | 凭据来源（一律**只读**） | 附加请求头 |
 | --- | --- | --- | --- |
-| `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | 宿主凭据记录 `llm-pi-ai/openai-codex`（`kind: grant`，payload `{type:'oauth',access,refresh,expires,accountId}`） | `chatgpt-account-id: <accountId>`、`originator: pi`（与 pi-ai 的 Codex 适配器同口径） |
+| `openai-codex` | `https://chatgpt.com/backend-api/wham/usage` | 只读 `%USERPROFILE%\.codex-auth\auth.json` 的 ChatGPT 登录状态（`tokens.access_token` 与 `tokens.account_id`）。不读 pi-ai 记录，不写回 | `chatgpt-account-id: <accountId>`、`originator: pi` |
 | `kimi-coding` | `https://api.kimi.com/coding/v1/usages` | settings `llm-pi-ai.providers['kimi-coding'].apiKeyEnv` 指向的凭据引用（本机在 profile 的 `cordis.patch.yml` 里声明为 `LLMKEY_KIMI`，runtime 由 `settings.describe()` 暴露），取不到时回退 `KIMI_API_KEY` | 无（只发 `authorization` / `accept`） |
 | `opencode-go` | `https://opencode.ai/zen/go/v1/usage`（当前 OpenCode CLI 从模型 API URL 推导出的 usage 路径） | **按 baseURL 判定本机真实路由 id**：settings `llm-pi-ai.providers[<命中 baseURL 含 `opencode.ai/zen/go` 的那个 id>].apiKeyEnv`（本机该 id 是 `opencodego`，引用 `OPENCODEGO_API_KEY`）；取不到时依次回退 `OPENCODE_API_KEY` → `OPENCODEGO_API_KEY` | 无（只发 `authorization` / `accept`） |
 
@@ -156,9 +156,9 @@ DSH Web GUI（`dsh web`，默认 `http://127.0.0.1:3080`）增强插件：在会
 
 ### 耦合风险（已知且刻意）
 
-- `llm-pi-ai/openai-codex` 是 pi-ai 拥有的记录，payload 是它的私有格式；pi-ai 若改字段名，额度会显示 `额度不可用`（不影响选择），届时更新 `entryFromPayload` 取值即可。
+- Codex 只读 `%USERPROFILE%\.codex-auth\auth.json` 的 ChatGPT 登录状态（access token 与 account id）。文件缺失、不是 ChatGPT 登录、或 access token 距过期不足 60 秒时，额度显示 `额度需登录`。登录刷新由 `codex-auth` 完成，本插件不写回。
 - Kimi 的 `usages`/`limits` 形状是 Kimi 服务的私有格式，同样只读、同样降级为固定短状态。
-- 用户在 settings 里改 `apiKeyEnv`（换引用）后，本插件在一个缓存窗口内（≤60s）可能仍显示旧引用的额度，之后自然纠正；记录型凭据（Codex）则由 `credentials/record-updated` 立即失效。
+- 用户在 settings 里改 `apiKeyEnv`（换引用）后，本插件在一个缓存窗口内（≤60s）可能仍显示旧引用的额度，之后自然纠正。Codex 每次取数重读 `.codex-auth\auth.json`，同样受这个缓存窗口约束。
 - OpenCode Go 的 usage 接口曾从 `/inference/go/v1/usage` 迁移到当前 CLI 使用的 `/zen/go/v1/usage`，响应也新增了 `plan + windows[]` 结构；插件现已固定使用当前路径并兼容新旧响应。若后续再次改名或改鉴权，行内会保留 `额度需登录` / `额度不可用`，不会再无提示消失。窗口标准秒数仍是本地映射；若上游调整窗口定义，需同步更新 `OPENCODE_WINDOW_SECONDS`。
 
 

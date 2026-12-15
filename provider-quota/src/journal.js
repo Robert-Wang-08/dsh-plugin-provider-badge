@@ -61,6 +61,30 @@ export function budgetJournalPath() {
   return path.join(root, 'usage-budget', deviceName(), 'events.jsonl')
 }
 
+export function gatewayJournalEnabled() {
+  return historyOn() && process.env.GATEWAY_JOURNAL !== '0'
+}
+
+export function gatewayJournalPath() {
+  const override = process.env.GATEWAY_JOURNAL
+  if (typeof override === 'string' && override.length > 0 && override !== '0') return override
+  const root = personalDataRoot()
+  if (root === null) return null
+  return path.join(root, 'aigateway', deviceName(), 'events.jsonl')
+}
+
+export function serviceJournalEnabled() {
+  return historyOn() && process.env.SERVICE_JOURNAL !== '0'
+}
+
+export function serviceJournalPath() {
+  const override = process.env.SERVICE_JOURNAL
+  if (typeof override === 'string' && override.length > 0 && override !== '0') return override
+  const root = personalDataRoot()
+  if (root === null) return null
+  return path.join(root, 'service-usage', deviceName(), 'events.jsonl')
+}
+
 function finiteNum(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
@@ -230,6 +254,261 @@ function readJournalFile(file) {
   } finally {
     if (fh !== undefined) closeSync(fh)
   }
+}
+
+const GATEWAY_NUMBERS = [
+  'dayPercent', 'weekPercent', 'monthPercent',
+  'dayRemaining', 'weekRemaining', 'monthRemaining',
+  'todayTokens', 'todayJudged', 'todayCost', 'todayRequests',
+  'dayResetAt', 'weekResetAt', 'monthResetAt',
+]
+
+function sanitizeGatewayUsage(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const usage = {}
+  for (const key of GATEWAY_NUMBERS) {
+    const n = finiteNum(raw[key])
+    if (n !== null) usage[key] = n
+  }
+  if (raw.exceeded === true || raw.exceeded === false) usage.exceeded = raw.exceeded
+  const hasPeriod = usage.dayPercent !== undefined || usage.weekPercent !== undefined || usage.monthPercent !== undefined
+  if (hasPeriod !== true) return null
+  return usage
+}
+
+function gatewayFiles() {
+  const override = process.env.GATEWAY_JOURNAL
+  if (typeof override === 'string' && override.length > 0 && override !== '0') {
+    return existsSync(override) ? [override] : []
+  }
+  const root = personalDataRoot()
+  if (root === null) return []
+  const dir = path.join(root, 'aigateway')
+  if (existsSync(dir) !== true) return []
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch (error) {
+    return []
+  }
+  const files = []
+  for (const entry of entries) {
+    if (entry.isDirectory() !== true) continue
+    const file = path.join(dir, entry.name, 'events.jsonl')
+    if (existsSync(file)) files.push(file)
+  }
+  return files
+}
+
+function readLastGateway(file) {
+  let fh
+  try {
+    const size = statSync(file).size
+    if (size <= 0) return null
+    const length = Math.min(size, TAIL_BYTES)
+    fh = openSync(file, 'r')
+    const buf = Buffer.alloc(length)
+    readSync(fh, buf, 0, length, size - length)
+    const lines = buf.toString('utf8').split('\n')
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim()
+      if (line.length === 0 || line.startsWith('{') !== true) continue
+      let parsed
+      try {
+        parsed = JSON.parse(line)
+      } catch (error) {
+        continue
+      }
+      if (parsed === null || typeof parsed !== 'object' || parsed.kind !== 'aigateway') continue
+      const fetchedAt = finiteNum(parsed.fetchedAt)
+      const usage = sanitizeGatewayUsage(parsed.usage)
+      if (fetchedAt === null || usage === null) continue
+      const device = safeLabel(parsed.device, 64) || deviceName()
+      return { fetchedAt, device, usage }
+    }
+    return null
+  } catch (error) {
+    return null
+  } finally {
+    if (fh !== undefined) closeSync(fh)
+  }
+}
+
+/** 追加一条智序网关用量。只保留百分比、余量和费用，不写密钥。写失败不抛出。 */
+export function appendGatewaySnapshot(input) {
+  if (gatewayJournalEnabled() !== true) return false
+  const file = gatewayJournalPath()
+  if (file === null) return false
+  const src = input !== null && typeof input === 'object' && Array.isArray(input) !== true ? input : {}
+  const usage = sanitizeGatewayUsage(src.usage !== undefined ? src.usage : src)
+  if (usage === null) return false
+  const fetchedAt = finiteNum(src.fetchedAt) ?? Date.now()
+  return appendLine(file, {
+    schema: 1,
+    kind: 'aigateway',
+    device: deviceName(),
+    fetchedAt,
+    usage,
+  }, 'gateway journal was not appended')
+}
+
+/**
+ * 个人库全部设备里最新的一条智序用量。没有记录时 updatedAt 为 null。
+ */
+export function readLatestGateway() {
+  if (gatewayJournalEnabled() !== true) return { ok: true, updatedAt: null, device: null, usage: null }
+  let best = null
+  for (const file of gatewayFiles()) {
+    const row = readLastGateway(file)
+    if (row === null) continue
+    if (best === null || row.fetchedAt > best.fetchedAt) best = row
+  }
+  if (best === null) return { ok: true, updatedAt: null, device: null, usage: null }
+  return { ok: true, updatedAt: best.fetchedAt, device: best.device, usage: best.usage }
+}
+
+const SERVICE_SOURCES = new Set(['kimi-web', 'tokeness', 'subrouter', 'grokbuild', 'kimi-coding'])
+const SERVICE_NUMBERS = {
+  'kimi-web': ['percent', 'resetAt', 'monthTotal', 'monthUsed', 'remaining'],
+  tokeness: ['requests'],
+  subrouter: ['requests'],
+  grokbuild: ['percent', 'autoPercent', 'apiPercent', 'onDemandPercent', 'resetAt'],
+  'kimi-coding': [],
+}
+const SERVICE_LABELS = {
+  'kimi-web': ['plan', 'walletStatus', 'source', 'status'],
+  tokeness: ['wallet', 'month', 'today', 'totalUsed', 'status', 'source'],
+  subrouter: ['balance', 'wallet', 'month', 'today', 'totalUsed', 'status', 'source'],
+  grokbuild: ['plan', 'source', 'reason', 'status'],
+  'kimi-coding': ['source'],
+}
+
+function sanitizeServiceEntry(source, raw) {
+  if (SERVICE_SOURCES.has(source) !== true) return null
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const entry = {}
+  if (raw.ok === true || raw.ok === false) entry.ok = raw.ok
+  for (const key of SERVICE_NUMBERS[source]) {
+    const n = finiteNum(raw[key])
+    if (n !== null) entry[key] = n
+  }
+  for (const key of SERVICE_LABELS[source]) {
+    const text = safeLabel(raw[key], 40)
+    if (text !== null) entry[key] = text
+  }
+  if (source === 'kimi-coding' && Array.isArray(raw.windows)) {
+    const windows = []
+    for (const window of raw.windows) {
+      if (window === null || typeof window !== 'object') continue
+      const clean = sanitizeWindow(window)
+      if (clean === null || windows.length >= 4) continue
+      const label = safeLabel(window.label, 8)
+      if (label !== null) clean.label = label
+      windows.push(clean)
+    }
+    if (windows.length > 0) entry.windows = windows
+  }
+  const useful = entry.ok === true || entry.windows !== undefined || entry.percent !== undefined
+    || entry.wallet !== undefined || entry.balance !== undefined || entry.month !== undefined || entry.today !== undefined
+  if (useful !== true) return null
+  return entry
+}
+
+function serviceFiles() {
+  const override = process.env.SERVICE_JOURNAL
+  if (typeof override === 'string' && override.length > 0 && override !== '0') {
+    return existsSync(override) ? [override] : []
+  }
+  const root = personalDataRoot()
+  if (root === null) return []
+  const dir = path.join(root, 'service-usage')
+  if (existsSync(dir) !== true) return []
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch (error) {
+    return []
+  }
+  const files = []
+  for (const entry of entries) {
+    if (entry.isDirectory() !== true) continue
+    const file = path.join(dir, entry.name, 'events.jsonl')
+    if (existsSync(file)) files.push(file)
+  }
+  return files
+}
+
+function readServiceFile(file) {
+  let fh
+  const found = {}
+  try {
+    const size = statSync(file).size
+    if (size <= 0) return found
+    const length = Math.min(size, TAIL_BYTES)
+    fh = openSync(file, 'r')
+    const buf = Buffer.alloc(length)
+    readSync(fh, buf, 0, length, size - length)
+    const lines = buf.toString('utf8').split('\n')
+    for (const rawLine of lines) {
+      const line = rawLine.trim()
+      if (line.length === 0 || line.startsWith('{') !== true) continue
+      let parsed
+      try {
+        parsed = JSON.parse(line)
+      } catch (error) {
+        continue
+      }
+      if (parsed === null || typeof parsed !== 'object' || parsed.kind !== 'service-usage') continue
+      const source = safeLabel(parsed.source, 40)
+      const fetchedAt = finiteNum(parsed.fetchedAt)
+      const entry = source === null ? null : sanitizeServiceEntry(source, parsed.entry)
+      if (source === null || fetchedAt === null || entry === null) continue
+      const device = safeLabel(parsed.device, 64) || deviceName()
+      const prev = found[source]
+      if (prev === undefined || fetchedAt >= prev.fetchedAt) found[source] = { fetchedAt, device, entry }
+    }
+    return found
+  } catch (error) {
+    return found
+  } finally {
+    if (fh !== undefined) closeSync(fh)
+  }
+}
+
+/** 追加一条 API / 官网用量。同一设备、同一来源、同一时间不重复写。写失败不抛出。 */
+export function appendServiceRecord(input) {
+  if (serviceJournalEnabled() !== true) return false
+  const file = serviceJournalPath()
+  if (file === null) return false
+  const src = input !== null && typeof input === 'object' && Array.isArray(input) !== true ? input : {}
+  const source = safeLabel(src.source, 40)
+  const entry = source === null ? null : sanitizeServiceEntry(source, src.entry !== undefined ? src.entry : src)
+  if (source === null || entry === null) return false
+  const fetchedAt = finiteNum(src.fetchedAt) ?? Date.now()
+  const prev = readServiceFile(file)[source]
+  if (prev !== undefined && (prev.fetchedAt === fetchedAt || JSON.stringify(prev.entry) === JSON.stringify(entry))) return true
+  return appendLine(file, {
+    schema: 1,
+    kind: 'service-usage',
+    device: deviceName(),
+    source,
+    fetchedAt,
+    entry,
+  }, 'service journal was not appended')
+}
+
+/** 个人库全部设备里，每个来源最新的一条。 */
+export function readLatestServices() {
+  const sources = {}
+  if (serviceJournalEnabled() !== true) return { ok: true, sources }
+  for (const file of serviceFiles()) {
+    const rows = readServiceFile(file)
+    for (const [source, row] of Object.entries(rows)) {
+      const prev = sources[source]
+      if (prev === undefined || row.fetchedAt > prev.fetchedAt) sources[source] = row
+    }
+  }
+  return { ok: true, sources }
 }
 
 /**
