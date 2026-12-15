@@ -2,7 +2,26 @@
 /**
  * provider-quota latest | refresh
  * stdout 只打印额度 JSON。凭据值不出现在 stdout / stderr。
+ *
+ * Node 的 fetch 只在进程启动时认 NODE_USE_ENV_PROXY。已有 HTTP(S)_PROXY
+ * 但没开这个开关时，重新拉起一次，让 chatgpt.com 走本机代理。
  */
+import { spawnSync } from 'node:child_process'
+
+function proxyConfigured() {
+  const names = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']
+  return names.some((name) => typeof process.env[name] === 'string' && process.env[name].length > 0)
+}
+
+if (process.env.NODE_USE_ENV_PROXY !== '1' && proxyConfigured()) {
+  const child = spawnSync(process.execPath, process.argv.slice(1), {
+    env: { ...process.env, NODE_USE_ENV_PROXY: '1' },
+    stdio: 'inherit',
+    windowsHide: true,
+  })
+  process.exit(child.status === null ? 1 : child.status)
+}
+
 import { createQuotaService } from './core.js'
 import { createFileCredentials, createFileSettings } from './credentials.js'
 import { appendGatewaySnapshot, appendServiceRecord, readLatestGateway, readLatestServices } from './journal.js'
