@@ -50,7 +50,7 @@ writeDevice('DEV-B', [
 ])
 
 const { readLatestRouteStates } = await import('../src/journal.js')
-const { readLatestSnapshot, insertSnapshot } = await import('../src/store.js')
+const { planRefresh, readLatestSnapshot, recordRefreshResults, retryBackoffMs, insertSnapshot } = await import('../src/store.js')
 
 test('按路由取最近成功，失败不覆盖别的设备', () => {
   const merged = readLatestRouteStates()
@@ -95,6 +95,28 @@ test('insertSnapshot 仍写本机行并追加本设备日志', () => {
   const after = readLatestRouteStates()
   assert.equal(after.routes['opencode-go'].ok, true)
   assert.ok(after.routes['opencode-go'].fetchedAt > before)
+})
+
+test('失败路由按 5/15/30 分钟退避，force 绕开退避', () => {
+  assert.equal(retryBackoffMs(1), 5 * 60 * 1000)
+  assert.equal(retryBackoffMs(2), 15 * 60 * 1000)
+  assert.equal(retryBackoffMs(3), 30 * 60 * 1000)
+  assert.equal(retryBackoffMs(9), 30 * 60 * 1000)
+
+  const base = Date.now() + 60 * 60 * 1000
+  recordRefreshResults(['openai-codex'], { 'openai-codex': { ok: false, reason: 'not-configured' } }, base)
+  const blocked = planRefresh(base + 60 * 1000)
+  assert.equal(blocked.skip['openai-codex'], 'backoff')
+  assert.equal(blocked.fetch.includes('openai-codex'), false)
+  const forced = planRefresh(base + 60 * 1000, { force: true })
+  assert.equal(forced.fetch.includes('openai-codex'), true)
+  const later = planRefresh(base + 6 * 60 * 1000)
+  assert.equal(later.fetch.includes('openai-codex'), true)
+
+  insertSnapshot({ 'openai-codex': { ok: true, fetchedAt: base + 6 * 60 * 1000 } })
+  recordRefreshResults(['openai-codex'], { 'openai-codex': { ok: true } }, base + 6 * 60 * 1000)
+  const recovered = planRefresh(base + 6 * 60 * 1000)
+  assert.equal(recovered.skip['openai-codex'], 'fresh')
 })
 
 test.after(() => {

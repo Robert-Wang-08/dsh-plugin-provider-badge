@@ -7,12 +7,15 @@
  * PROVIDER_QUOTA_HISTORY=0 时不打开数据库、不追加日志（冒烟测试用）。
  * PROVIDER_QUOTA_DB 可改文件位置。
  */
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { appendQuotaSnapshot, readLatestRouteStates } from './journal.js'
+import { QUOTA_SOURCES } from './core.js'
+import { appendQuotaSnapshot, personalDataStatus, readLatestRouteStates } from './journal.js'
 
 const RECENT_ROW_LIMIT = 64
+/** 失败路由的退避序列：5 → 15 → 30 分钟，之后保持 30 分钟。 */
+const RETRY_BACKOFF_MINUTES = [5, 15, 30]
 
 function finite(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -44,7 +47,7 @@ function openDb() {
 }
 
 export function emptySnapshot() {
-  return { ok: true, updatedAt: null, routes: {}, routeSources: {}, lastAttempts: {} }
+  return { ok: true, updatedAt: null, routes: {}, routeSources: {}, lastAttempts: {}, journal: personalDataStatus() }
 }
 
 /** 本机快照表的最近若干行，旧→新。读失败时回空数组。 */
@@ -132,6 +135,91 @@ function mergeRouteHistory(rows, shared) {
 export function readLatestSnapshot() {
   if (historyEnabled() !== true) return emptySnapshot()
   return mergeRouteHistory(readRecentRows(), readLatestRouteStates())
+}
+
+function backoffPath() {
+  return path.join(path.dirname(quotaDbPath()), 'backoff.json')
+}
+
+function readBackoff() {
+  try {
+    const parsed = JSON.parse(readFileSync(backoffPath(), 'utf8'))
+    return parsed !== null && typeof parsed === 'object' && Array.isArray(parsed) !== true ? parsed : {}
+  } catch (error) {
+    return {}
+  }
+}
+
+function writeBackoff(state) {
+  try {
+    mkdirSync(path.dirname(backoffPath()), { recursive: true })
+    const tmp = backoffPath() + '.tmp'
+    writeFileSync(tmp, JSON.stringify(state), 'utf8')
+    renameSync(tmp, backoffPath())
+  } catch (error) {
+    process.stderr.write('quota retry state was not stored\n')
+  }
+}
+
+/** 连续失败 1/2/3+ 次后的下次重试间隔。 */
+export function retryBackoffMs(fails) {
+  const index = Math.min(Math.max(Number.isInteger(fails) ? fails : 1, 1), RETRY_BACKOFF_MINUTES.length) - 1
+  return RETRY_BACKOFF_MINUTES[index] * 60 * 1000
+}
+
+/**
+ * 按路由决定这次 refresh 该打哪些上游：
+ * 该路由最近一次成功还在新鲜窗口内 → 跳过；失败路由在退避期内 → 跳过。
+ * `force`（手动刷新）只绕过退避，不绕过成功路由的新鲜窗口。
+ */
+export function planRefresh(now = Date.now(), options = {}) {
+  const latest = readLatestSnapshot()
+  const backoff = readBackoff()
+  const force = options !== null && typeof options === 'object' && options.force === true
+  const fetch = []
+  const skip = {}
+  for (const id of Object.keys(QUOTA_SOURCES)) {
+    const success = latest.routes[id]
+    const successAt = success !== undefined ? finite(success.fetchedAt) : null
+    if (successAt !== null) {
+      const age = now - successAt
+      if (age >= 0 && age <= freshWindowMs()) {
+        skip[id] = 'fresh'
+        continue
+      }
+    }
+    const entry = backoff[id]
+    const nextAt = entry !== undefined ? finite(entry.nextAt) : null
+    if (force !== true && nextAt !== null && now < nextAt) {
+      skip[id] = 'backoff'
+      continue
+    }
+    fetch.push(id)
+  }
+  return { fetch, skip, snapshot: latest, forced: force }
+}
+
+/** 记录本次 refresh 各数据源的结果：成功清退避，失败累加并安排下次。 */
+export function recordRefreshResults(sourceIds, routes, now = Date.now()) {
+  const state = readBackoff()
+  for (const id of sourceIds) {
+    const entry = routes !== null && typeof routes === 'object' ? routes[id] : null
+    if (entry !== null && typeof entry === 'object' && entry.ok === true) {
+      delete state[id]
+      continue
+    }
+    const prevFails = state[id] !== null && typeof state[id] === 'object' && Number.isInteger(state[id].fails)
+      ? state[id].fails
+      : 0
+    const fails = prevFails + 1
+    state[id] = {
+      fails,
+      lastAt: now,
+      nextAt: now + retryBackoffMs(fails),
+      reason: entry !== null && typeof entry === 'object' && typeof entry.reason === 'string' ? entry.reason : 'unknown',
+    }
+  }
+  writeBackoff(state)
 }
 
 export const FRESH_WINDOW_MS = 15 * 60 * 1000

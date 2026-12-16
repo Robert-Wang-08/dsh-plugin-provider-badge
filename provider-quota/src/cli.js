@@ -25,7 +25,7 @@ if (process.env.NODE_USE_ENV_PROXY !== '1' && proxyConfigured()) {
 import { createQuotaService } from './core.js'
 import { createFileCredentials, createFileSettings } from './credentials.js'
 import { appendGatewaySnapshot, appendServiceRecord, readLatestGateway, readLatestServices } from './journal.js'
-import { insertSnapshot, readFreshSnapshot, readLatestSnapshot } from './store.js'
+import { insertSnapshot, planRefresh, readLatestSnapshot, recordRefreshResults } from './store.js'
 
 const command = process.argv[2]
 
@@ -76,18 +76,20 @@ async function main() {
     return
   }
   if (command === 'refresh') {
-    const fresh = readFreshSnapshot()
-    if (fresh !== null) {
-      writeJson(fresh)
+    const force = process.argv.includes('--force')
+    const plan = planRefresh(Date.now(), { force })
+    if (plan.fetch.length === 0) {
+      writeJson(plan.snapshot)
       return
     }
     const service = createQuotaService({
       credentialsOf: () => createFileCredentials(),
       settingsOf: () => createFileSettings(),
     })
-    const routes = await service.readAll()
+    const routes = await service.readAll({ only: plan.fetch })
+    recordRefreshResults(plan.fetch, routes)
     insertSnapshot(routes)
-    // 刚写入的是本机这份；回合并后的视图，避免把别台的成功路由短暂盖成失败。
+    // 刚写入的是本次取到的那几条路由；回合并后的视图，别台的成功值仍然可见。
     writeJson(readLatestSnapshot())
     return
   }

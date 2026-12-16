@@ -19,18 +19,35 @@ export function deviceName() {
   return cleaned.length > 0 ? cleaned : 'unknown'
 }
 
-export function personalDataRoot() {
-  const roots = []
+/** 个人库根目录的解析结果：ok/root/reason/candidates，供调用方区分“没配置”与“读了但为空”。 */
+export function personalDataStatus() {
+  const candidates = []
   const skillhub = process.env.SKILLHUB_ROOT
   if (typeof skillhub === 'string' && skillhub.length > 0) {
-    roots.push(path.join(skillhub, '个人数据'))
+    candidates.push(path.join(skillhub, '个人数据'))
   }
-  roots.push(path.join('C:\\syncJIANGUO', 'Skill+Tool', 'skillhub', '个人数据'))
-  roots.push(path.join('D:\\nutstore', 'Skill+Tool', 'skillhub', '个人数据'))
-  for (const root of roots) {
-    if (existsSync(root)) return root
+  candidates.push(path.join('C:\\nutstore', 'Skill+Tool', 'skillhub', '个人数据'))
+  candidates.push(path.join('C:\\syncJIANGUO', 'Skill+Tool', 'skillhub', '个人数据'))
+  candidates.push(path.join('D:\\nutstore', 'Skill+Tool', 'skillhub', '个人数据'))
+  for (const root of candidates) {
+    if (existsSync(root)) return { ok: true, root, reason: null, candidates }
   }
-  return null
+  return { ok: false, root: null, reason: 'root-not-found', candidates }
+}
+
+export function personalDataRoot() {
+  return personalDataStatus().root
+}
+
+let rootWarningWritten = false
+
+function warnRootMissing(label) {
+  if (rootWarningWritten === true) return
+  rootWarningWritten = true
+  const status = personalDataStatus()
+  process.stderr.write(
+    `${label} journal skipped: shared library root not found (set SKILLHUB_ROOT); tried: ${status.candidates.join(' | ')}\n`,
+  )
 }
 
 function historyOn() {
@@ -184,7 +201,10 @@ function appendLine(file, record, failLabel) {
 export function appendQuotaSnapshot({ fetchedAt, routes }) {
   if (quotaJournalEnabled() !== true) return false
   const file = quotaJournalPath()
-  if (file === null) return false
+  if (file === null) {
+    warnRootMissing('quota')
+    return false
+  }
   const at = finiteNum(fetchedAt)
   if (at === null) return false
   return appendLine(file, {
@@ -377,7 +397,10 @@ function readLastGateway(file) {
 export function appendGatewaySnapshot(input) {
   if (gatewayJournalEnabled() !== true) return false
   const file = gatewayJournalPath()
-  if (file === null) return false
+  if (file === null) {
+    warnRootMissing('gateway')
+    return false
+  }
   const src = input !== null && typeof input === 'object' && Array.isArray(input) !== true ? input : {}
   const usage = sanitizeGatewayUsage(src.usage !== undefined ? src.usage : src)
   if (usage === null) return false
@@ -518,7 +541,10 @@ function readServiceFile(file) {
 export function appendServiceRecord(input) {
   if (serviceJournalEnabled() !== true) return false
   const file = serviceJournalPath()
-  if (file === null) return false
+  if (file === null) {
+    warnRootMissing('service')
+    return false
+  }
   const src = input !== null && typeof input === 'object' && Array.isArray(input) !== true ? input : {}
   const source = safeLabel(src.source, 40)
   const entry = source === null ? null : sanitizeServiceEntry(source, src.entry !== undefined ? src.entry : src)
@@ -621,7 +647,10 @@ const BUDGET_STRINGS = ['period', 'provider', 'model', 'currency', 'source', 'ro
 export function appendBudgetRecord(record) {
   if (budgetJournalEnabled() !== true) return false
   const file = budgetJournalPath()
-  if (file === null) return false
+  if (file === null) {
+    warnRootMissing('budget')
+    return false
+  }
   const src = record !== null && typeof record === 'object' && Array.isArray(record) !== true ? record : {}
   const body = {}
   for (const key of BUDGET_NUMBERS) {

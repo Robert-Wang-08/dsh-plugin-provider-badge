@@ -752,14 +752,19 @@ function createQuotaService(options) {
     return readSource(hit.sourceId, credentialRouteIdOf(providers, hit.sourceId))
   }
 
-  async function readAll() {
+  async function readAll(options) {
     const providers = providersSectionOf(settingsOf())
+    const only = options !== null && typeof options === 'object' && Array.isArray(options.only)
+      ? new Set(options.only.filter((id) => typeof id === 'string'))
+      : null
     const routes = {}
-    await Promise.all(Object.keys(sources).map(async (sourceId) => {
-      const entry = await readSource(sourceId, credentialRouteIdOf(providers, sourceId))
-      // 同一份条目写给每个键：本机 id（如 opencodego）与规范名（opencode-go）都能命中。
-      for (const id of emittedIdsOf(providers, sourceId)) routes[id] = entry
-    }))
+    await Promise.all(Object.keys(sources)
+      .filter((sourceId) => only === null || only.has(sourceId))
+      .map(async (sourceId) => {
+        const entry = await readSource(sourceId, credentialRouteIdOf(providers, sourceId))
+        // 同一份条目写给每个键：本机 id（如 opencodego）与规范名（opencode-go）都能命中。
+        for (const id of emittedIdsOf(providers, sourceId)) routes[id] = entry
+      }))
     return routes
   }
 
