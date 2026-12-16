@@ -86,7 +86,9 @@ async function main() {
       settingsOf: () => createFileSettings(),
     })
     const routes = await service.readAll()
-    writeJson(insertSnapshot(routes))
+    insertSnapshot(routes)
+    // 刚写入的是本机这份；回合并后的视图，避免把别台的成功路由短暂盖成失败。
+    writeJson(readLatestSnapshot())
     return
   }
   process.stderr.write('usage: provider-quota latest|refresh|gateway-latest|gateway-append|service-latest|service-append\n')

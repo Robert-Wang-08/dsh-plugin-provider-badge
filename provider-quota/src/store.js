@@ -1,13 +1,22 @@
 /**
  * 额度快照表。插件与小工具读同一份最近记录；真正向上游取数之后才插入。
- * 插入时同步追加到坚果云个人库的设备 JSONL。读最近一条时，取 sqlite 与个人库中较新的时间。
+ * 插入时同步追加到坚果云个人库的设备 JSONL。
+ *
+ * 读取时按路由合并：本机最近若干行 + 个人库各设备历史里，每个路由取最近一次成功；
+ * 失败只记进 lastAttempts，不覆盖别的设备的成功值。
  * PROVIDER_QUOTA_HISTORY=0 时不打开数据库、不追加日志（冒烟测试用）。
  * PROVIDER_QUOTA_DB 可改文件位置。
  */
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { appendQuotaSnapshot, readLatestJournal } from './journal.js'
+import { appendQuotaSnapshot, readLatestRouteStates } from './journal.js'
+
+const RECENT_ROW_LIMIT = 64
+
+function finite(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
 
 export function quotaDbPath() {
   const override = process.env.PROVIDER_QUOTA_DB
@@ -35,74 +44,94 @@ function openDb() {
 }
 
 export function emptySnapshot() {
-  return { ok: true, updatedAt: null, routes: {} }
+  return { ok: true, updatedAt: null, routes: {}, routeSources: {}, lastAttempts: {} }
 }
 
-function snapshotFromRow(row) {
-  if (row === undefined || row === null) return emptySnapshot()
-  const routes = JSON.parse(String(row.routes_json))
-  const fetchedAt = Number(row.fetched_at)
-  return {
-    ok: true,
-    updatedAt: Number.isFinite(fetchedAt) ? fetchedAt : null,
-    routes: routes !== null && typeof routes === 'object' && Array.isArray(routes) !== true ? routes : {},
-  }
-}
-
-function readLatestFromDb() {
+/** 本机快照表的最近若干行，旧→新。读失败时回空数组。 */
+function readRecentRows(limit = RECENT_ROW_LIMIT) {
   let db
   try {
     db = openDb()
-    const row = db.prepare(
-      'SELECT fetched_at, routes_json FROM quota_snapshot ORDER BY fetched_at DESC, id DESC LIMIT 1',
-    ).get()
-    return snapshotFromRow(row)
+    const rows = db.prepare(
+      'SELECT fetched_at, routes_json FROM quota_snapshot ORDER BY fetched_at DESC, id DESC LIMIT ?',
+    ).all(limit)
+    return rows.reverse()
   } catch (error) {
-    return emptySnapshot()
+    return []
   } finally {
     if (db !== undefined) db.close()
   }
 }
 
-function newerSnapshot(fromDb, fromJournal) {
-  if (fromJournal === null || fromJournal === undefined) return fromDb
-  const dbAt = fromDb.updatedAt
-  const journalAt = fromJournal.updatedAt
-  if (dbAt === null || (typeof journalAt === 'number' && (typeof dbAt !== 'number' || journalAt > dbAt))) {
-    return fromJournal
-  }
-  return fromDb
-}
-
-/** 把其他设备同步过来的快照写入本机表，保留原来的时间，不再追加个人库。 */
-function rememberSnapshot(snapshot) {
-  const fetchedAt = snapshot.updatedAt
-  if (typeof fetchedAt !== 'number' || Number.isFinite(fetchedAt) !== true) return
-  const routes = snapshot.routes !== null && typeof snapshot.routes === 'object' && Array.isArray(snapshot.routes) !== true
-    ? snapshot.routes
-    : {}
-  let db
+function routesOf(row) {
   try {
-    db = openDb()
-    const existing = db.prepare('SELECT id FROM quota_snapshot WHERE fetched_at = ? LIMIT 1').get(fetchedAt)
-    if (existing !== undefined && existing !== null) return
-    db.prepare('INSERT INTO quota_snapshot (fetched_at, routes_json) VALUES (?, ?)').run(fetchedAt, JSON.stringify(routes))
+    const parsed = JSON.parse(String(row.routes_json))
+    return parsed !== null && typeof parsed === 'object' && Array.isArray(parsed) !== true ? parsed : {}
   } catch (error) {
-    process.stderr.write('quota snapshot was not stored\n')
-  } finally {
-    if (db !== undefined) db.close()
+    return {}
   }
 }
 
-/** 最近一行。没有记录或历史被关掉时回空快照。个人库较新时写入本机表后再返回。 */
+/**
+ * 把本机历史行与共享库的按路由结果合并成一份快照。
+ * 成功值按路由自己的 fetchedAt 取最新；失败只进 lastAttempts。
+ */
+function mergeRouteHistory(rows, shared) {
+  const merged = emptySnapshot()
+
+  function considerSuccess(id, entry, at, device) {
+    const current = merged.routeSources[id]
+    if (current !== undefined && at < current.fetchedAt) return
+    merged.routes[id] = { ...entry, fetchedAt: at }
+    merged.routeSources[id] = { device, fetchedAt: at }
+    if (merged.updatedAt === null || at > merged.updatedAt) merged.updatedAt = at
+  }
+
+  function considerAttempt(id, entry, at, device) {
+    const current = merged.lastAttempts[id]
+    if (current !== undefined && at < current.fetchedAt) return
+    merged.lastAttempts[id] = {
+      ok: false,
+      reason: typeof entry.reason === 'string' && entry.reason.length > 0 ? entry.reason : 'unknown',
+      fetchedAt: at,
+      device,
+    }
+  }
+
+  for (const row of rows) {
+    const rowAt = finite(Number(row.fetched_at))
+    if (rowAt === null) continue
+    for (const [id, entry] of Object.entries(routesOf(row))) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const at = finite(entry.fetchedAt) ?? rowAt
+      if (entry.ok === true) considerSuccess(id, entry, at, null)
+      else considerAttempt(id, entry, at, null)
+    }
+  }
+
+  for (const [id, entry] of Object.entries(shared.routes)) {
+    const at = finite(entry.fetchedAt)
+    if (at === null) continue
+    const source = shared.routeSources[id]
+    considerSuccess(id, entry, at, source !== undefined ? source.device : null)
+  }
+  for (const [id, attempt] of Object.entries(shared.lastAttempts)) {
+    considerAttempt(id, attempt, attempt.fetchedAt, attempt.device)
+  }
+
+  for (const id of Object.keys(merged.lastAttempts)) {
+    const success = merged.routes[id]
+    if (success !== undefined && (finite(success.fetchedAt) ?? 0) >= merged.lastAttempts[id].fetchedAt) {
+      delete merged.lastAttempts[id]
+    }
+  }
+  return merged
+}
+
+/** 最近一次成功快照（按路由合并）。没有记录或历史被关掉时回空快照。 */
 export function readLatestSnapshot() {
   if (historyEnabled() !== true) return emptySnapshot()
-  const fromDb = readLatestFromDb()
-  const fromJournal = readLatestJournal()
-  if (fromJournal !== null && (fromDb.updatedAt === null || fromJournal.updatedAt > fromDb.updatedAt)) {
-    rememberSnapshot(fromJournal)
-  }
-  return newerSnapshot(fromDb, fromJournal)
+  return mergeRouteHistory(readRecentRows(), readLatestRouteStates())
 }
 
 export const FRESH_WINDOW_MS = 15 * 60 * 1000
@@ -125,7 +154,7 @@ function hasSuccessfulRoute(routes) {
 }
 
 /**
- * 15 分钟内已有成功用量时回那一行，调用方据此不再打上游。
+ * 15 分钟内已有成功用量时回那一份，调用方据此不再打上游。
  * 没有记录、全部失败，或已经超过窗口时回 null。
  */
 export function readFreshSnapshot(now = Date.now()) {

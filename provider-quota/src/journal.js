@@ -245,12 +245,51 @@ function readJournalFile(file) {
       return {
         ok: true,
         updatedAt: fetchedAt,
+        device: safeLabel(parsed.device, 64),
         routes: sanitizeRoutes(parsed.routes),
       }
     }
     return null
   } catch (error) {
     return null
+  } finally {
+    if (fh !== undefined) closeSync(fh)
+  }
+}
+
+/** 读出文件尾部窗口内的全部额度记录，按写入顺序（旧→新）。 */
+function readJournalRecords(file) {
+  let fh
+  const records = []
+  try {
+    const size = statSync(file).size
+    if (size <= 0) return records
+    const length = Math.min(size, TAIL_BYTES)
+    fh = openSync(file, 'r')
+    const buf = Buffer.alloc(length)
+    readSync(fh, buf, 0, length, size - length)
+    const lines = buf.toString('utf8').split('\n')
+    for (const rawLine of lines) {
+      const line = rawLine.trim()
+      if (line.length === 0 || line.startsWith('{') !== true) continue
+      let parsed
+      try {
+        parsed = JSON.parse(line)
+      } catch (error) {
+        continue
+      }
+      if (parsed === null || typeof parsed !== 'object' || parsed.kind !== 'provider-quota') continue
+      const fetchedAt = finiteNum(parsed.fetchedAt)
+      if (fetchedAt === null) continue
+      records.push({
+        fetchedAt,
+        device: safeLabel(parsed.device, 64),
+        routes: sanitizeRoutes(parsed.routes),
+      })
+    }
+    return records
+  } catch (error) {
+    return records
   } finally {
     if (fh !== undefined) closeSync(fh)
   }
@@ -524,6 +563,52 @@ export function readLatestJournal() {
     if (best === null || snap.updatedAt > best.updatedAt) best = snap
   }
   return best
+}
+
+/**
+ * 按路由合并各设备的历史：每个路由取最近一次成功，失败只记进 lastAttempts。
+ * 这样 A 设备的甲路成功、乙路失败，与 B 设备相反时，两台都能看到两路各自的最近成功。
+ * routes 里的条目带上该路由自己的 fetchedAt；routeSources 记录来源设备。
+ */
+export function readLatestRouteStates() {
+  const merged = { routes: {}, routeSources: {}, lastAttempts: {}, updatedAt: null }
+  if (quotaJournalEnabled() !== true) return merged
+  for (const file of journalFiles()) {
+    const dirDevice = safeLabel(path.basename(path.dirname(file)), 64)
+    for (const record of readJournalRecords(file)) {
+      const device = record.device !== null ? record.device : dirDevice
+      for (const [id, entry] of Object.entries(record.routes)) {
+        const at = finiteNum(entry.fetchedAt) ?? record.fetchedAt
+        if (entry.ok === true) {
+          const current = merged.routeSources[id]
+          if (current === undefined || at >= current.fetchedAt) {
+            entry.fetchedAt = at
+            merged.routes[id] = entry
+            merged.routeSources[id] = { device, fetchedAt: at }
+            if (merged.updatedAt === null || at > merged.updatedAt) merged.updatedAt = at
+          }
+        } else {
+          const attempt = merged.lastAttempts[id]
+          if (attempt === undefined || at >= attempt.fetchedAt) {
+            merged.lastAttempts[id] = {
+              ok: false,
+              reason: entry.reason !== undefined ? entry.reason : 'unknown',
+              fetchedAt: at,
+              device,
+            }
+          }
+        }
+      }
+    }
+  }
+  // 失败尝试早于该路由最近一次成功时，不再对外暴露。
+  for (const id of Object.keys(merged.lastAttempts)) {
+    const success = merged.routes[id]
+    if (success !== undefined && (finiteNum(success.fetchedAt) ?? 0) >= merged.lastAttempts[id].fetchedAt) {
+      delete merged.lastAttempts[id]
+    }
+  }
+  return merged
 }
 
 const BUDGET_NUMBERS = ['amount', 'spent', 'cost', 'cny', 'peak', 'offPeak', 'inputTokens', 'outputTokens', 'totalTokens', 'limit']
